@@ -197,14 +197,17 @@ class ImageService:
     def get_download_response(
         image_id: str,
     ) -> FileResponse:
-        """Return cleaned image."""
+        """Return cleaned image as attachment response after validating image file."""
 
-        clean_path = file_manager.get_clean_path(image_id)
+        original_path = ImageService._find_original_file_path(image_id)
+        original_filename = os.path.basename(original_path)
+
+        clean_path = file_manager.get_clean_path(original_filename)
 
         if not os.path.isfile(clean_path):
             if os.path.exists(file_manager.cleaned_dir):
                 for file in os.listdir(file_manager.cleaned_dir):
-                    if file == image_id or file.startswith(f"{image_id}."):
+                    if file == image_id or file == original_filename or file.startswith(f"{image_id}."):
                         clean_path = os.path.join(
                             file_manager.cleaned_dir,
                             file,
@@ -213,18 +216,36 @@ class ImageService:
                 else:
                     raise HTTPException(
                         status_code=status.HTTP_404_NOT_FOUND,
-                        detail=f"Cleaned image '{image_id}' not found.",
+                        detail=f"Cleaned image for '{image_id}' not found.",
                     )
             else:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Cleaned image '{image_id}' not found.",
+                    detail=f"Cleaned image for '{image_id}' not found.",
                 )
 
-        media_type = mimetypes.guess_type(clean_path)[0] or "application/octet-stream"
+        try:
+            with Image.open(clean_path) as validation_image:
+                validation_image.load()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Cleaned image file is invalid: {exc}",
+            ) from exc
+
+        media_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
+
+        print("=" * 60)
+        print("DOWNLOAD PATH:", clean_path)
+        print("FILE EXISTS:", os.path.exists(clean_path))
+        print("FILE SIZE:", os.path.getsize(clean_path))
+        print("MEDIA TYPE:", media_type)
+        print("VALIDATION: OK")
+        print("=" * 60)
 
         return FileResponse(
             path=clean_path,
-            filename=os.path.basename(clean_path),
+            filename=original_filename,
             media_type=media_type,
+            content_disposition_type="attachment",
         )

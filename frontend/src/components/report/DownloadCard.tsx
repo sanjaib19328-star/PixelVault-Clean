@@ -11,6 +11,13 @@ interface DownloadCardProps {
 export const DownloadCard: React.FC<DownloadCardProps> = ({
   cleanResult,
 }) => {
+  console.log("API_BASE_URL =", API_BASE_URL);
+  console.log("cleaned_file_url =", cleanResult.cleaned_file_url);
+  console.log(
+    "FINAL URL =",
+    `${API_BASE_URL}${cleanResult.cleaned_file_url}`
+  );
+
   return (
     <div
       className="
