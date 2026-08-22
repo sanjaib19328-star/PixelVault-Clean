@@ -1,4 +1,5 @@
 import io
+import hashlib
 import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
@@ -41,13 +42,19 @@ def test_jpeg_upload_analyze_clean_download():
     clean_data = clean_res.json()
     assert clean_data["image_id"] == image_id
     assert clean_data["sha256_after"]
+    assert clean_data["cleaned_filename"].endswith(".jpg")
 
     # 5. Download
     download_res = client.get(f"/api/v1/images/{image_id}/download")
     assert download_res.status_code == 200
+    assert download_res.headers["content-type"] == "image/jpeg"
     downloaded_bytes = download_res.content
 
-    # 6. Validate downloaded bytes with Pillow
+    # 6. SHA256 integrity check
+    downloaded_sha256 = hashlib.sha256(downloaded_bytes).hexdigest()
+    assert downloaded_sha256 == clean_data["sha256_after"]
+
+    # 7. Validate downloaded bytes with Pillow
     cleaned_img = Image.open(io.BytesIO(downloaded_bytes))
     cleaned_img.load()
     assert cleaned_img.format == "JPEG"
@@ -69,11 +76,20 @@ def test_png_upload_analyze_clean_download():
     # 3. Clean
     clean_res = client.post(f"/api/v1/images/{image_id}/clean")
     assert clean_res.status_code == 200
+    clean_data = clean_res.json()
+    assert clean_data["cleaned_filename"].endswith(".png")
 
     # 4. Download & validate
     download_res = client.get(f"/api/v1/images/{image_id}/download")
     assert download_res.status_code == 200
-    cleaned_img = Image.open(io.BytesIO(download_res.content))
+    assert download_res.headers["content-type"] == "image/png"
+    downloaded_bytes = download_res.content
+
+    # SHA256 integrity check
+    downloaded_sha256 = hashlib.sha256(downloaded_bytes).hexdigest()
+    assert downloaded_sha256 == clean_data["sha256_after"]
+
+    cleaned_img = Image.open(io.BytesIO(downloaded_bytes))
     cleaned_img.load()
     assert cleaned_img.format == "PNG"
     assert cleaned_img.size == (100, 100)
@@ -94,14 +110,50 @@ def test_webp_upload_analyze_clean_download():
     # 3. Clean
     clean_res = client.post(f"/api/v1/images/{image_id}/clean")
     assert clean_res.status_code == 200
+    clean_data = clean_res.json()
+    assert clean_data["cleaned_filename"].endswith(".webp")
 
     # 4. Download & validate
     download_res = client.get(f"/api/v1/images/{image_id}/download")
     assert download_res.status_code == 200
-    cleaned_img = Image.open(io.BytesIO(download_res.content))
+    assert download_res.headers["content-type"] == "image/webp"
+    downloaded_bytes = download_res.content
+
+    # SHA256 integrity check
+    downloaded_sha256 = hashlib.sha256(downloaded_bytes).hexdigest()
+    assert downloaded_sha256 == clean_data["sha256_after"]
+
+    cleaned_img = Image.open(io.BytesIO(downloaded_bytes))
     cleaned_img.load()
     assert cleaned_img.format == "WEBP"
     assert cleaned_img.size == (100, 100)
+
+
+def test_mismatched_filename_extension_handling():
+    # Upload JPEG bytes with a .png extension filename
+    jpeg_bytes = create_test_image("JPEG", "RGB")
+    upload_res = client.post(
+        "/api/v1/images/upload",
+        files={"file": ("misleading_name.png", jpeg_bytes, "image/png")},
+    )
+    assert upload_res.status_code == 200
+    image_id = upload_res.json()["image_id"]
+
+    # Clean image - format detection should classify as JPEG and output .jpg extension
+    clean_res = client.post(f"/api/v1/images/{image_id}/clean")
+    assert clean_res.status_code == 200
+    clean_data = clean_res.json()
+    assert clean_data["cleaned_filename"].endswith(".jpg")
+
+    # Download image - should return content-type image/jpeg and downloadable JPEG bytes
+    download_res = client.get(f"/api/v1/images/{image_id}/download")
+    assert download_res.status_code == 200
+    assert download_res.headers["content-type"] == "image/jpeg"
+
+    downloaded_bytes = download_res.content
+    cleaned_img = Image.open(io.BytesIO(downloaded_bytes))
+    cleaned_img.load()
+    assert cleaned_img.format == "JPEG"
 
 
 def test_download_nonexistent_clean_file():

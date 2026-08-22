@@ -2,7 +2,7 @@ import React from "react";
 import { Download, CheckCircle2 } from "lucide-react";
 import { ImageCleanResponse } from "../../types/image";
 import { Button } from "../common/Button";
-import { API_BASE_URL } from "@/config/api";
+import { getCleanFileDownloadUrl } from "../../utils/download";
 
 interface DownloadCardProps {
   cleanResult: ImageCleanResponse;
@@ -11,12 +11,7 @@ interface DownloadCardProps {
 export const DownloadCard: React.FC<DownloadCardProps> = ({
   cleanResult,
 }) => {
-  console.log("API_BASE_URL =", API_BASE_URL);
-  console.log("cleaned_file_url =", cleanResult.cleaned_file_url);
-  console.log(
-    "FINAL URL =",
-    `${API_BASE_URL}${cleanResult.cleaned_file_url}`
-  );
+  const downloadUrl = getCleanFileDownloadUrl(cleanResult.cleaned_file_url);
 
   return (
     <div
@@ -68,7 +63,7 @@ export const DownloadCard: React.FC<DownloadCardProps> = ({
       </p>
 
       <a
-        href={`${API_BASE_URL}${cleanResult.cleaned_file_url}`}
+        href={downloadUrl}
         download={cleanResult.cleaned_filename}
         target="_blank"
         rel="noopener noreferrer"

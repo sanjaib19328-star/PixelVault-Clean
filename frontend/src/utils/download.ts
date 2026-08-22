@@ -1,3 +1,14 @@
+import { API_BASE_URL } from '../config/api';
+
+export function getCleanFileDownloadUrl(cleanedFileUrl: string): string {
+  if (cleanedFileUrl.startsWith('http://') || cleanedFileUrl.startsWith('https://')) {
+    return cleanedFileUrl;
+  }
+  const baseUrl = API_BASE_URL.replace(/\/+$/, '');
+  const path = cleanedFileUrl.startsWith('/') ? cleanedFileUrl : `/${cleanedFileUrl}`;
+  return `${baseUrl}${path}`;
+}
+
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = window.URL.createObjectURL(blob);
   const a = document.createElement('a');

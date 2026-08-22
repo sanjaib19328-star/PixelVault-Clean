@@ -17,7 +17,7 @@ import { uploadImage } from '../services/upload';
 import { analyzeImage } from '../services/metadata';
 import { cleanImage } from '../services/clean';
 import { fetchForensicReport } from '../services/report';
-import { downloadBlob, downloadJson } from '../utils/download';
+import { downloadBlob, downloadJson, getCleanFileDownloadUrl } from '../utils/download';
 import { Sparkles, RefreshCw, FileText, ArrowRight } from 'lucide-react';
 
 export const ForensicsPage: React.FC = () => {
@@ -58,11 +58,15 @@ export const ForensicsPage: React.FC = () => {
   const handleDownloadCleanImage = async () => {
     if (!cleanResult) return;
     try {
-      const response = await fetch(cleanResult.cleaned_file_url);
+      const downloadUrl = getCleanFileDownloadUrl(cleanResult.cleaned_file_url);
+      const response = await fetch(downloadUrl);
+      if (!response.ok) {
+        throw new Error(`Download failed with HTTP ${response.status}`);
+      }
       const blob = await response.blob();
       downloadBlob(blob, cleanResult.cleaned_filename);
-    } catch (err) {
-      alert('Failed to download cleaned image');
+    } catch (err: any) {
+      alert(`Failed to download cleaned image: ${err.message || err}`);
     }
   };
 

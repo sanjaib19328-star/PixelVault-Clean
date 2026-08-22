@@ -4,6 +4,7 @@ export * from './metadata';
 export * from './clean';
 export * from './report';
 export * from './health';
+export * from '../config/api';
 
 import { uploadImage } from './upload';
 import { analyzeImage } from './metadata';

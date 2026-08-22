@@ -14,18 +14,41 @@ from app.storage.file_manager import file_manager
 
 class CleaningService:
 
+    # =========================================================
+    # FORMAT MAPPINGS
+    # =========================================================
+
+    FORMAT_EXTENSIONS = {
+        "JPEG": ".jpg",
+        "PNG": ".png",
+        "WEBP": ".webp",
+    }
+
+    FORMAT_MEDIA_TYPES = {
+        "JPEG": "image/jpeg",
+        "PNG": "image/png",
+        "WEBP": "image/webp",
+    }
+
+    # =========================================================
+    # CLEAN IMAGE BYTES
+    # =========================================================
+
     @staticmethod
     def clean_image(
         file_bytes: bytes,
     ) -> tuple[bytes, int, bool, list[str]]:
         """
-        Remove common image metadata by re-encoding the image.
+        Remove EXIF/XMP/IPTC metadata and sanitize the image
+        by re-encoding it through Pillow.
 
         Returns:
-            cleaned_bytes
-            removed_exif_count
-            c2pa_stripped
-            removed_metadata_types
+            (
+                cleaned_bytes,
+                removed_exif_count,
+                c2pa_stripped,
+                removed_metadata_types
+            )
         """
 
         removed_types: list[str] = []
@@ -33,86 +56,172 @@ class CleaningService:
         c2pa_stripped = False
 
         try:
-            # ---------------------------------------------------------
-            # 1. Open original image
-            # ---------------------------------------------------------
-            image = Image.open(io.BytesIO(file_bytes))
 
-            # Force basic image information to be available
-            image.load()
+            # =====================================================
+            # 1. OPEN ORIGINAL IMAGE
+            # =====================================================
 
-            original_format = (image.format or "JPEG").upper()
+            try:
+                image = Image.open(
+                    io.BytesIO(file_bytes)
+                )
 
-            print("=" * 60)
-            print("ORIGINAL FORMAT:", original_format)
-            print("ORIGINAL MODE  :", image.mode)
-            print("ORIGINAL SIZE  :", image.size)
-            print("INPUT BYTES    :", len(file_bytes))
-            print("=" * 60)
+                image.load()
 
-            # ---------------------------------------------------------
-            # 2. Count EXIF metadata
-            # ---------------------------------------------------------
+            except Exception as exc:
+
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid image file: {exc}",
+                ) from exc
+
+            original_format = (
+                image.format or "JPEG"
+            ).upper()
+
+            print("=" * 70)
+            print("ORIGINAL IMAGE")
+            print("FORMAT :", original_format)
+            print("MODE   :", image.mode)
+            print("SIZE   :", image.size)
+            print("BYTES  :", len(file_bytes))
+            print("=" * 70)
+
+            # =====================================================
+            # 2. EXIF DETECTION
+            # =====================================================
+
             raw_exif = None
 
             try:
+
                 if hasattr(image, "_getexif"):
                     raw_exif = image._getexif()
+
             except Exception:
                 raw_exif = None
 
             if raw_exif:
+
                 removed_count = len(raw_exif)
-                removed_types.append("EXIF")
 
-                # GPS EXIF tag
+                if "EXIF" not in removed_types:
+                    removed_types.append("EXIF")
+
+                # EXIF GPS tag
                 if 34853 in raw_exif:
-                    removed_types.append("GPS Coordinates")
 
-            # ---------------------------------------------------------
-            # 3. Detect XMP/IPTC
-            # ---------------------------------------------------------
-            lower_bytes = file_bytes.lower()
+                    if "GPS Coordinates" not in removed_types:
+                        removed_types.append(
+                            "GPS Coordinates"
+                        )
 
-            if (
-                b"http://ns.adobe.com/xap/1.0/" in lower_bytes
-                or b"<x:xmpmeta" in lower_bytes
-            ):
-                removed_types.append("XMP Packet")
+            # =====================================================
+            # 3. XMP DETECTION
+            # =====================================================
 
-            if (
-                b"photoshop 3.0" in lower_bytes
-                or b"\x1c\x02" in file_bytes
-            ):
-                removed_types.append("IPTC Profile")
+            file_bytes_lower = file_bytes.lower()
 
-            # ---------------------------------------------------------
-            # 4. Detect C2PA BEFORE re-encoding
-            # ---------------------------------------------------------
-            c2pa_manifest = C2PAService.inspect_c2pa_manifest(
-                file_bytes
+            has_xmp = (
+                b"http://ns.adobe.com/xap/1.0/"
+                in file_bytes_lower
+                or b"<x:xmpmeta"
+                in file_bytes_lower
+                or b"xmlns:x="
+                in file_bytes_lower
             )
 
-            has_c2pa = c2pa_manifest.has_c2pa
+            if has_xmp:
+
+                if "XMP Packet" not in removed_types:
+                    removed_types.append(
+                        "XMP Packet"
+                    )
+
+            # =====================================================
+            # 4. IPTC DETECTION
+            # =====================================================
+
+            has_iptc = (
+                b"\x1c\x02" in file_bytes
+                or b"photoshop 3.0"
+                in file_bytes_lower
+            )
+
+            if has_iptc:
+
+                if "IPTC Profile" not in removed_types:
+                    removed_types.append(
+                        "IPTC Profile"
+                    )
+
+            # =====================================================
+            # 5. C2PA DETECTION
+            # =====================================================
+
+            c2pa_manifest = (
+                C2PAService.inspect_c2pa_manifest(
+                    file_bytes
+                )
+            )
+
+            has_c2pa = bool(
+                c2pa_manifest.has_c2pa
+            )
 
             if has_c2pa:
-                print("C2PA/JUMBF detected in original image")
 
-            # ---------------------------------------------------------
-            # 5. Create clean image
-            # ---------------------------------------------------------
+                print("=" * 70)
+                print("C2PA/JUMBF DETECTED")
+                print("=" * 70)
+
+            # =====================================================
+            # 6. CREATE CLEAN IMAGE
+            # =====================================================
+
             cleaned_image = image.copy()
 
             output = io.BytesIO()
 
-            # ---------------------------------------------------------
-            # 6. Re-encode safely
-            # ---------------------------------------------------------
+            # =====================================================
+            # 7. RE-ENCODE USING ACTUAL FORMAT
+            # =====================================================
+
             if original_format == "JPEG":
 
-                # JPEG requires RGB or L mode
-                if cleaned_image.mode not in ("RGB", "L"):
-                    cleaned_image = cleaned_image.convert("RGB")
+                # JPEG cannot store RGBA/RGB with alpha.
+                if cleaned_image.mode not in (
+                    "RGB",
+                    "L",
+                    "CMYK",
+                ):
+
+                    if "A" in cleaned_image.mode:
+
+                        background = Image.new(
+                            "RGB",
+                            cleaned_image.size,
+                            (255, 255, 255),
+                        )
+
+                        alpha = cleaned_image.getchannel(
+                            "A"
+                        )
+
+                        background.paste(
+                            cleaned_image,
+                            mask=alpha,
+                        )
+
+                        cleaned_image = background
+
+                    else:
+
+                        cleaned_image = (
+                            cleaned_image.convert(
+                                "RGB"
+                            )
+                        )
 
                 cleaned_image.save(
                     output,
@@ -132,16 +241,7 @@ class CleaningService:
 
             elif original_format == "WEBP":
 
-                # WebP supports RGB/RGBA
-                if cleaned_image.mode not in (
-                    "RGB",
-                    "RGBA",
-                ):
-                    if "A" in cleaned_image.getbands():
-                        cleaned_image = cleaned_image.convert("RGBA")
-                    else:
-                        cleaned_image = cleaned_image.convert("RGB")
-
+                # WebP supports RGB/RGBA.
                 cleaned_image.save(
                     output,
                     format="WEBP",
@@ -149,102 +249,217 @@ class CleaningService:
                 )
 
             else:
-                # Safe fallback
-                if cleaned_image.mode not in ("RGB", "RGBA", "L"):
-                    cleaned_image = cleaned_image.convert("RGB")
 
-                cleaned_image.save(
-                    output,
-                    format=original_format,
+                raise HTTPException(
+                    status_code=(
+                        status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+                    ),
+                    detail=(
+                        f"Unsupported image format: "
+                        f"{original_format}"
+                    ),
                 )
 
             cleaned_bytes = output.getvalue()
 
-            print("=" * 60)
-            print("CLEANED FORMAT:", original_format)
-            print("OUTPUT BYTES  :", len(cleaned_bytes))
-            print("=" * 60)
+            # =====================================================
+            # 8. VALIDATE CLEANED IMAGE
+            # =====================================================
 
-            # ---------------------------------------------------------
-            # 7. Validate the newly generated image
-            # ---------------------------------------------------------
             try:
-                validation_image = Image.open(
+
+                cleaned_test = Image.open(
                     io.BytesIO(cleaned_bytes)
                 )
 
-                validation_image.load()
+                cleaned_test.load()
 
-                print("IMAGE VALIDATION: OK")
-                print("VALID FORMAT:", validation_image.format)
-                print("VALID SIZE:", validation_image.size)
+                cleaned_format = (
+                    cleaned_test.format or ""
+                ).upper()
+
+                print("=" * 70)
+                print("CLEANED IMAGE VALIDATION")
+                print("FORMAT :", cleaned_format)
+                print("MODE   :", cleaned_test.mode)
+                print("SIZE   :", cleaned_test.size)
+                print("BYTES  :", len(cleaned_bytes))
+                print("=" * 70)
 
             except Exception as exc:
+
                 print(
-                    "IMAGE VALIDATION FAILED:",
+                    "CLEANED IMAGE VALIDATION FAILED:",
                     repr(exc),
                 )
 
                 raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Image cleaning produced an invalid image.",
+                    status_code=(
+                        status.HTTP_500_INTERNAL_SERVER_ERROR
+                    ),
+                    detail=(
+                        "Image cleaning produced "
+                        "an invalid image."
+                    ),
                 ) from exc
 
-            # ---------------------------------------------------------
-            # 8. C2PA handling
-            # ---------------------------------------------------------
+            # =====================================================
+            # 9. VERIFY FORMAT WAS PRESERVED
+            # =====================================================
+
+            if cleaned_format != original_format:
+
+                print("=" * 70)
+                print("FORMAT MISMATCH")
+                print("ORIGINAL :", original_format)
+                print("CLEANED  :", cleaned_format)
+                print("=" * 70)
+
+                raise HTTPException(
+                    status_code=(
+                        status.HTTP_500_INTERNAL_SERVER_ERROR
+                    ),
+                    detail=(
+                        "Cleaned image format does not "
+                        "match the original format."
+                    ),
+                )
+
+            # =====================================================
+            # 10. C2PA SANITIZATION
+            # =====================================================
             #
-            # The image was re-encoded by Pillow above.
-            # We therefore do NOT modify binary bytes manually.
+            # The Pillow re-encoding above creates a new image
+            # container. We do not perform unsafe binary replacement.
             #
+            # =====================================================
+
             if has_c2pa:
-                c2pa_stripped = True
-                removed_types.append(
-                    "C2PA Content Credentials"
-                )
 
-                print(
-                    "C2PA removed through image re-encoding"
-                )
+                # Keep the method available for compatibility,
+                # but don't blindly modify binary image data.
+                #
+                # The actual sanitization occurred during
+                # Pillow re-encoding.
 
-            # ---------------------------------------------------------
-            # 9. Default metadata result
-            # ---------------------------------------------------------
-            if not removed_types:
-                removed_types.append(
-                    "Standard Header Metadata"
-                )
+                try:
 
-            # ---------------------------------------------------------
-            # 10. FINAL validation
-            # ---------------------------------------------------------
+                    sanitized_bytes = (
+                        C2PAService.strip_c2pa_manifest(
+                            cleaned_bytes
+                        )
+                    )
+
+                    if not sanitized_bytes:
+                        raise ValueError(
+                            "C2PA service returned empty bytes."
+                        )
+
+                    # Validate result.
+                    c2pa_test = Image.open(
+                        io.BytesIO(
+                            sanitized_bytes
+                        )
+                    )
+
+                    c2pa_test.load()
+
+                    cleaned_bytes = sanitized_bytes
+
+                    c2pa_stripped = True
+
+                    if (
+                        "C2PA Content Credentials"
+                        not in removed_types
+                    ):
+                        removed_types.append(
+                            "C2PA Content Credentials"
+                        )
+
+                    print(
+                        "C2PA sanitization validation: OK"
+                    )
+
+                except Exception as exc:
+
+                    print(
+                        "C2PA sanitization failed:",
+                        repr(exc),
+                    )
+
+                    # Keep the already valid Pillow output.
+                    c2pa_stripped = False
+
+            # =====================================================
+            # 11. FINAL VALIDATION
+            # =====================================================
+
             try:
+
                 final_image = Image.open(
                     io.BytesIO(cleaned_bytes)
                 )
 
                 final_image.load()
 
-                print("=" * 60)
-                print("FINAL IMAGE VALIDATION: OK")
-                print("FINAL FORMAT:", final_image.format)
-                print("FINAL MODE:", final_image.mode)
-                print("FINAL SIZE:", final_image.size)
-                print("FINAL BYTES:", len(cleaned_bytes))
-                print("=" * 60)
+                final_format = (
+                    final_image.format or ""
+                ).upper()
+
+                print("=" * 70)
+                print("FINAL IMAGE VALIDATION")
+                print("FORMAT :", final_format)
+                print("MODE   :", final_image.mode)
+                print("SIZE   :", final_image.size)
+                print("BYTES  :", len(cleaned_bytes))
+                print("=" * 70)
 
             except Exception as exc:
+
                 print(
                     "FINAL IMAGE VALIDATION FAILED:",
                     repr(exc),
                 )
 
                 raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    status_code=(
+                        status.HTTP_500_INTERNAL_SERVER_ERROR
+                    ),
                     detail=(
-                        "Final cleaned image failed validation."
+                        "Final cleaned image is invalid."
                     ),
                 ) from exc
+
+            # =====================================================
+            # 12. FINAL FORMAT CHECK
+            # =====================================================
+
+            if final_format != original_format:
+
+                raise HTTPException(
+                    status_code=(
+                        status.HTTP_500_INTERNAL_SERVER_ERROR
+                    ),
+                    detail=(
+                        f"Format changed unexpectedly: "
+                        f"{original_format} -> "
+                        f"{final_format}"
+                    ),
+                )
+
+            # =====================================================
+            # 13. FALLBACK METADATA
+            # =====================================================
+
+            if not removed_types:
+
+                removed_types.append(
+                    "Standard Header Metadata"
+                )
+
+            # =====================================================
+            # 14. RETURN
+            # =====================================================
 
             return (
                 cleaned_bytes,
@@ -257,87 +472,254 @@ class CleaningService:
             raise
 
         except Exception as exc:
+
             traceback.print_exc()
 
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
                 detail=f"Image cleaning failed: {exc}",
             ) from exc
+
+    # =============================================================
+    # CLEAN IMAGE BY ID
+    # =============================================================
 
     @staticmethod
     def clean_image_by_id(
         image_id: str,
     ) -> ImageCleanResponse:
-        """
-        Load an uploaded image, clean it, save it,
-        and return the cleaning result.
-        """
 
-        # -------------------------------------------------------------
-        # 1. Find original
-        # -------------------------------------------------------------
-        original_path = ImageService._find_original_file_path(
-            image_id
+        # =========================================================
+        # 1. FIND ORIGINAL FILE
+        # =========================================================
+
+        original_path = (
+            ImageService._find_original_file_path(
+                image_id
+            )
         )
 
-        # -------------------------------------------------------------
-        # 2. Read original
-        # -------------------------------------------------------------
+        if not os.path.exists(original_path):
+
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Original image not found.",
+            )
+
+        # =========================================================
+        # 2. READ ORIGINAL FILE
+        # =========================================================
+
         try:
-            with open(original_path, "rb") as file:
+
+            with open(
+                original_path,
+                "rb",
+            ) as file:
+
                 file_bytes = file.read()
 
+            try:
+                with Image.open(io.BytesIO(file_bytes)) as orig_img:
+                    original_format = (orig_img.format or "JPEG").upper()
+            except Exception:
+                original_format = "JPEG"
+
         except OSError as exc:
+
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
                 detail=f"Unable to read image: {exc}",
             ) from exc
 
-        # -------------------------------------------------------------
+        # =========================================================
         # 3. SHA256 BEFORE
-        # -------------------------------------------------------------
-        sha256_before = ImageHasher.calculate_sha256(
-            file_bytes
+        # =========================================================
+
+        sha256_before = (
+            ImageHasher.calculate_sha256(
+                file_bytes
+            )
         )
 
-        # -------------------------------------------------------------
-        # 4. Clean
-        # -------------------------------------------------------------
+        # =========================================================
+        # 4. CLEAN IMAGE
+        # =========================================================
+
         (
             cleaned_bytes,
             removed_count,
             c2pa_stripped,
             removed_types,
-        ) = CleaningService.clean_image(file_bytes)
-
-        # -------------------------------------------------------------
-        # 5. SHA256 AFTER
-        # -------------------------------------------------------------
-        sha256_after = ImageHasher.calculate_sha256(
-            cleaned_bytes
+        ) = CleaningService.clean_image(
+            file_bytes
         )
 
-        # -------------------------------------------------------------
-        # 6. Save cleaned image
-        # -------------------------------------------------------------
-        cleaned_filename, cleaned_path = (
-            file_manager.save_clean(
-                cleaned_bytes,
-                os.path.basename(original_path),
+        # =========================================================
+        # 5. SHA256 AFTER
+        # =========================================================
+
+        sha256_after = (
+            ImageHasher.calculate_sha256(
+                cleaned_bytes
             )
         )
 
-        # -------------------------------------------------------------
-        # 7. Verify saved file
-        # -------------------------------------------------------------
-        try:
-            with open(cleaned_path, "rb") as file:
-                saved_bytes = file.read()
+        # =========================================================
+        # 6. DETERMINE ACTUAL OUTPUT FORMAT
+        # =========================================================
 
-            if saved_bytes != cleaned_bytes:
-                raise ValueError(
-                    "Saved image bytes differ from cleaned bytes."
+        try:
+
+            cleaned_image = Image.open(
+                io.BytesIO(cleaned_bytes)
+            )
+
+            cleaned_image.load()
+
+            actual_format = (
+                cleaned_image.format or "JPEG"
+            ).upper()
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail=(
+                    f"Unable to determine cleaned "
+                    f"image format: {exc}"
+                ),
+            ) from exc
+
+        # =========================================================
+        # 7. DETERMINE CORRECT EXTENSION
+        # =========================================================
+
+        extension = (
+            CleaningService.FORMAT_EXTENSIONS.get(
+                actual_format
+            )
+        )
+
+        if extension is None:
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+                ),
+                detail=(
+                    f"Unsupported output format: "
+                    f"{actual_format}"
+                ),
+            )
+
+        # =========================================================
+        # 8. CREATE CORRECT FILENAME
+        # =========================================================
+
+        original_filename = os.path.basename(
+            original_path
+        )
+
+        base_name = os.path.splitext(
+            original_filename
+        )[0]
+
+        cleaned_original_name = (
+            f"{base_name}_cleaned{extension}"
+        )
+
+        print("=" * 70)
+        print("OUTPUT FILE INFORMATION")
+        print("ORIGINAL NAME :", original_filename)
+        print("ACTUAL FORMAT :", actual_format)
+        print("EXTENSION     :", extension)
+        print(
+            "OUTPUT NAME   :",
+            cleaned_original_name,
+        )
+        print("=" * 70)
+
+        # =========================================================
+        # 9. SAVE CLEANED FILE
+        # =========================================================
+
+        try:
+
+            (
+                cleaned_filename,
+                cleaned_path,
+            ) = file_manager.save_clean(
+                cleaned_bytes,
+                cleaned_original_name,
+            )
+
+        except Exception as exc:
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail=(
+                    f"Unable to save cleaned image: "
+                    f"{exc}"
+                ),
+            ) from exc
+
+        # =========================================================
+        # 10. CHECK FILE EXISTS
+        # =========================================================
+
+        if not os.path.exists(cleaned_path):
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail="Cleaned image was not saved.",
+            )
+
+        # =========================================================
+        # 11. CHECK FILE SIZE
+        # =========================================================
+
+        saved_size = os.path.getsize(
+            cleaned_path
+        )
+
+        if saved_size <= 0:
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail="Cleaned image file is empty.",
+            )
+
+        # =========================================================
+        # 12. VALIDATE ACTUAL SAVED FILE
+        # =========================================================
+
+        try:
+
+            with open(
+                cleaned_path,
+                "rb",
+            ) as saved_file:
+
+                saved_bytes = saved_file.read()
+
+            saved_hash = (
+                ImageHasher.calculate_sha256(
+                    saved_bytes
                 )
+            )
 
             saved_image = Image.open(
                 io.BytesIO(saved_bytes)
@@ -345,43 +727,111 @@ class CleaningService:
 
             saved_image.load()
 
-            print("=" * 60)
-            print("CLEANED FILE SAVED SUCCESSFULLY")
-            print("PATH:", cleaned_path)
-            print("EXISTS:", os.path.exists(cleaned_path))
-            print("SIZE:", os.path.getsize(cleaned_path))
-            print("FORMAT:", saved_image.format)
-            print("IMAGE SIZE:", saved_image.size)
-            print("VALIDATION: OK")
-            print("=" * 60)
+            saved_format = (
+                saved_image.format or ""
+            ).upper()
+
+            print("=" * 70)
+            print("SAVED FILE VALIDATION")
+            print("PATH   :", cleaned_path)
+            print("NAME   :", cleaned_filename)
+            print("SIZE   :", len(saved_bytes))
+            print("FORMAT :", saved_format)
+            print("SHA256 :", saved_hash)
+            print("=" * 70)
 
         except Exception as exc:
+
             print(
                 "SAVED FILE VALIDATION FAILED:",
                 repr(exc),
             )
 
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Cleaned image could not be validated after saving.",
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail=(
+                    "The saved cleaned image "
+                    "could not be opened."
+                ),
             ) from exc
 
-        # -------------------------------------------------------------
-        # 8. Response
-        # -------------------------------------------------------------
+        # =========================================================
+        # 13. VERIFY SAVED HASH
+        # =========================================================
+
+        if saved_hash != sha256_after:
+
+            print("=" * 70)
+            print("WARNING: SAVED HASH MISMATCH")
+            print("EXPECTED:", sha256_after)
+            print("ACTUAL  :", saved_hash)
+            print("=" * 70)
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail=(
+                    "Saved image bytes do not match "
+                    "the cleaned image."
+                ),
+            )
+
+        # =========================================================
+        # 14. VERIFY SAVED FORMAT
+        # =========================================================
+
+        if saved_format != actual_format:
+
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+                detail=(
+                    f"Saved image format mismatch: "
+                    f"expected {actual_format}, "
+                    f"got {saved_format}"
+                ),
+            )
+
+        # =========================================================
+        # 15. FINAL LOG
+        # =========================================================
+
+        print("=" * 70)
+        print("ORIGINAL FORMAT :", original_format)
+        print("CLEANED FORMAT  :", actual_format)
+        print("OUTPUT FILENAME :", cleaned_filename)
+        print("OUTPUT MIME TYPE:", CleaningService.FORMAT_MEDIA_TYPES.get(actual_format, "image/jpeg"))
+        print("SAVED PATH      :", cleaned_path)
+        print("SAVED SIZE      :", saved_size)
+        print("SHA256 BEFORE   :", sha256_before)
+        print("SHA256 AFTER    :", sha256_after)
+        print("SAVED SHA256    :", saved_hash)
+        print("=" * 70)
+
+        # =========================================================
+        # 16. RESPONSE
+        # =========================================================
+
         return ImageCleanResponse(
             image_id=image_id,
-            original_filename=os.path.basename(
-                original_path
-            ),
+            original_filename=original_filename,
             cleaned_filename=cleaned_filename,
             cleaned_file_url=(
-                f"/api/v1/images/{image_id}/download"
+                f"/api/v1/images/"
+                f"{image_id}/download"
             ),
             sha256_before=sha256_before,
             sha256_after=sha256_after,
-            file_size_before_bytes=len(file_bytes),
-            file_size_after_bytes=len(cleaned_bytes),
+            file_size_before_bytes=len(
+                file_bytes
+            ),
+            file_size_after_bytes=len(
+                cleaned_bytes
+            ),
             removed_metadata_types=removed_types,
             removed_exif_count=removed_count,
             c2pa_stripped=c2pa_stripped,

@@ -199,53 +199,100 @@ class ImageService:
     ) -> FileResponse:
         """Return cleaned image as attachment response after validating image file."""
 
-        original_path = ImageService._find_original_file_path(image_id)
-        original_filename = os.path.basename(original_path)
+        clean_path = None
+        original_filename = None
+        base_name = os.path.splitext(os.path.basename(image_id))[0]
+        if base_name.endswith("_cleaned"):
+            base_name = base_name[:-8]
 
-        clean_path = file_manager.get_clean_path(original_filename)
+        try:
+            original_path = ImageService._find_original_file_path(image_id)
+            original_filename = os.path.basename(original_path)
+            orig_base = os.path.splitext(original_filename)[0]
+            if orig_base.endswith("_cleaned"):
+                orig_base = orig_base[:-8]
+        except HTTPException:
+            orig_base = base_name
 
-        if not os.path.isfile(clean_path):
-            if os.path.exists(file_manager.cleaned_dir):
-                for file in os.listdir(file_manager.cleaned_dir):
-                    if file == image_id or file == original_filename or file.startswith(f"{image_id}."):
-                        clean_path = os.path.join(
-                            file_manager.cleaned_dir,
-                            file,
-                        )
-                        break
-                else:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail=f"Cleaned image for '{image_id}' not found.",
-                    )
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Cleaned image for '{image_id}' not found.",
-                )
+        extensions = [".jpg", ".jpeg", ".png", ".webp"]
+        candidates = []
+        for ext in extensions:
+            candidates.append(f"{orig_base}_cleaned{ext}")
+            candidates.append(f"{base_name}_cleaned{ext}")
+        if original_filename:
+            candidates.append(original_filename)
+        candidates.append(image_id)
+
+        for candidate in candidates:
+            cand_path = file_manager.get_clean_path(candidate)
+            if os.path.isfile(cand_path):
+                clean_path = cand_path
+                break
+
+        if not clean_path and os.path.exists(file_manager.cleaned_dir):
+            for file in os.listdir(file_manager.cleaned_dir):
+                f_lower = file.lower()
+                if (
+                    file == image_id
+                    or (original_filename and file == original_filename)
+                    or f_lower.startswith(f"{orig_base}_cleaned")
+                    or f_lower.startswith(f"{base_name}_cleaned")
+                    or f_lower.startswith(f"{orig_base}.")
+                    or f_lower.startswith(f"{base_name}.")
+                ):
+                    clean_path = os.path.join(file_manager.cleaned_dir, file)
+                    break
+
+        if not clean_path or not os.path.isfile(clean_path):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Cleaned image for '{image_id}' not found.",
+            )
 
         try:
             with Image.open(clean_path) as validation_image:
                 validation_image.load()
+                actual_format = (validation_image.format or "JPEG").upper()
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Cleaned image file is invalid: {exc}",
             ) from exc
 
-        media_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
+        FORMAT_MIME_TYPES = {
+            "JPEG": "image/jpeg",
+            "PNG": "image/png",
+            "WEBP": "image/webp",
+        }
+        FORMAT_EXTENSIONS = {
+            "JPEG": ".jpg",
+            "PNG": ".png",
+            "WEBP": ".webp",
+        }
+
+        media_type = FORMAT_MIME_TYPES.get(actual_format, "application/octet-stream")
+        expected_ext = FORMAT_EXTENSIONS.get(actual_format, ".bin")
+
+        current_filename = os.path.basename(clean_path)
+        cur_base, cur_ext = os.path.splitext(current_filename)
+        if cur_ext.lower() != expected_ext:
+            download_filename = f"{cur_base}{expected_ext}"
+        else:
+            download_filename = current_filename
 
         print("=" * 60)
-        print("DOWNLOAD PATH:", clean_path)
-        print("FILE EXISTS:", os.path.exists(clean_path))
-        print("FILE SIZE:", os.path.getsize(clean_path))
-        print("MEDIA TYPE:", media_type)
-        print("VALIDATION: OK")
+        print("DOWNLOAD RESPONSE")
+        print("PATH          :", clean_path)
+        print("ACTUAL FORMAT :", actual_format)
+        print("DOWNLOAD NAME :", download_filename)
+        print("MEDIA TYPE    :", media_type)
+        print("FILE SIZE     :", os.path.getsize(clean_path))
+        print("VALIDATION    : OK")
         print("=" * 60)
 
         return FileResponse(
             path=clean_path,
-            filename=original_filename,
+            filename=download_filename,
             media_type=media_type,
             content_disposition_type="attachment",
         )

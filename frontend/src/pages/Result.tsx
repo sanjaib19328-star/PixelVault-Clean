@@ -14,7 +14,7 @@ import { useUploadStore } from '../store/uploadStore';
 import { useScanStore } from '../store/scanStore';
 import { cleanImage } from '../services/clean';
 import { fetchForensicReport } from '../services/report';
-import { downloadBlob, downloadJson } from '../utils/download';
+import { downloadBlob, downloadJson, getCleanFileDownloadUrl } from '../utils/download';
 import { Sparkles, RefreshCw, FileText, ArrowRight, ArrowLeft, AlertCircle } from 'lucide-react';
 
 export const Result: React.FC = () => {
@@ -54,12 +54,24 @@ export const Result: React.FC = () => {
     if (!cleanResult) return;
     try {
       addToast('info', 'Preparing clean image download...');
-      const response = await fetch(cleanResult.cleaned_file_url);
+      const downloadUrl = getCleanFileDownloadUrl(cleanResult.cleaned_file_url);
+      const response = await fetch(downloadUrl);
+      if (!response.ok) {
+        throw new Error(`Download failed with HTTP ${response.status}`);
+      }
+      const disposition = response.headers.get('content-disposition');
+      let filename = cleanResult.cleaned_filename;
+      if (disposition && disposition.includes('filename=')) {
+        const match = disposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) {
+          filename = match[1];
+        }
+      }
       const blob = await response.blob();
-      downloadBlob(blob, cleanResult.cleaned_filename);
+      downloadBlob(blob, filename);
       addToast('success', 'Clean image downloaded!');
-    } catch (err) {
-      addToast('error', 'Failed to download clean image file');
+    } catch (err: any) {
+      addToast('error', `Failed to download clean image file: ${err.message || err}`);
     }
   };
 
